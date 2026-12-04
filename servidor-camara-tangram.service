@@ -1,0 +1,13 @@
+[Unit]
+Description=Servidor de fotos de la camara C170 (Tangram)
+After=network.target
+
+[Service]
+User=__USUARIO__
+SupplementaryGroups=video
+ExecStart=/usr/bin/python3 /opt/tangram/servidor_camara.py --puerto 8080 --exposicion 39 --balance 6500
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
