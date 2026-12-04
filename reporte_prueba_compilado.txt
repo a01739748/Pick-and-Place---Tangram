@@ -1,0 +1,83 @@
+=== Prueba del algoritmo del tangram (01-Dec-2026 11:28:43) ===
+
+--- A. Clasificación por aristas ---
+--- B. Ajuste vértice por vértice ---
+--- C. Escenas sintéticas (detección completa) ---
+
+prueba                                               ok     detalle
+clase triangulo_grande                               OK     triangulo
+clase triangulo_grande                               OK     triangulo
+clase triangulo_mediano                              OK     triangulo
+clase triangulo_chico                                OK     triangulo
+clase triangulo_chico                                OK     triangulo
+clase cuadrado                                       OK     cuadrado
+clase rombo                                          OK     rombo
+rectángulo rechazado                                 OK     paralelogramo sin las medidas del tangram
+triángulo escaleno rechazado                         OK     triángulo que no es rectángulo isósceles
+ajuste triangulo_grande (giro -153°)                 OK     error 0.0e+00 mm, giro calculado -152.5°
+ajuste triangulo_grande (giro 172°)                  OK     error 1.2e-14 mm, giro calculado 172.1°
+ajuste triangulo_mediano (giro -83°)                 OK     error 1.6e-14 mm, giro calculado -83.4°
+ajuste triangulo_chico (giro -43°)                   OK     error 5.8e-15 mm, giro calculado -42.9°
+ajuste triangulo_chico (giro -103°)                  OK     error 2.7e-14 mm, giro calculado -103.2°
+ajuste cuadrado (giro 36°)                           OK     error 1.6e-14 mm, giro calculado 36.2°
+ajuste rombo (giro 147°)                             OK     error 1.9e-14 mm, giro calculado -32.7°
+rombo volteado detectado                             OK     error 21.9 mm
+escena 1: 7 piezas válidas                           OK     7 válidas de 7 detectadas
+escena 1: 7 casillas                                 OK     7
+escena 1: escala del tablero                         OK     k calculada 1.061, real 1.060
+escena 1: pieza correcta en cada casilla             OK     7 en la cola
+escena 1: vértices sobre la casilla                  OK     error máximo 2.18 mm (rombo)
+escena 1: punto de agarre                            OK     error máximo 0.17 mm
+escena 2 (con distractores): 7 piezas válidas        OK     7 válidas de 8 detectadas
+escena 2 (con distractores): 7 casillas              OK     7
+escena 2 (con distractores): distractores descartados OK     1 descartados
+escena 2 (con distractores): escala del tablero      OK     k calculada 1.057, real 1.060
+escena 2 (con distractores): pieza correcta en cada casilla OK     7 en la cola
+escena 2 (con distractores): vértices sobre la casilla OK     error máximo 1.93 mm (triangulo_chico)
+escena 2 (con distractores): punto de agarre         OK     error máximo 0.18 mm
+escena 3 (con distractores): 7 piezas válidas        OK     7 válidas de 8 detectadas
+escena 3 (con distractores): 7 casillas              OK     7
+escena 3 (con distractores): distractores descartados OK     1 descartados
+escena 3 (con distractores): escala del tablero      OK     k calculada 1.060, real 1.060
+escena 3 (con distractores): pieza correcta en cada casilla OK     7 en la cola
+escena 3 (con distractores): vértices sobre la casilla OK     error máximo 2.05 mm (rombo)
+escena 3 (con distractores): punto de agarre         OK     error máximo 0.28 mm
+
+Pruebas automáticas: 37 de 37 OK
+
+--- Foto: /Users/carlosl/Documents/Claude/Tangram_Robot/compilado/maca64/probarTangram.app/Contents/Resources/probarTangram_mcr/probarTangra/foto_prueba.jpeg ---
+Calibración: projective (4 esquinas) (2026-12-01 11:19:11)
+Detección en 0.39 s
+
+id   tipo     clave              válido     área  aristas (mm)             motivo
+1    casilla  triangulo_grande   true       3816  [89 86 118]              
+2    casilla  rombo              true       1978  [65 46 60 51]            
+3    casilla  triangulo_grande   true       3429  [85 123 81]              
+4    casilla  triangulo_chico    true        788  [58 40 39]               
+5    casilla  triangulo_mediano  true       2227  [65 95 68]               
+6    casilla  cuadrado           true       1864  [43 42 43 44]            
+7    casilla  triangulo_chico    true        979  [61 45 44]               
+8    pieza    cuadrado           true       1974  [47 42 46 43]            
+9    pieza    triangulo_grande   true       4098  [93 131 88]              
+10   pieza    triangulo_chico    true        971  [44 60 45]               
+11   pieza    triangulo_grande   true       4015  [89 90 132]              
+12   pieza    desconocido        false       810  [42 18 46 25]            forma no reconocida: aristas [41.6 17.8 45.6 25.3] mm sin pares iguales
+13   pieza    triangulo_chico    true        968  [61 42 46]               
+14   pieza    triangulo_mediano  true       2014  [92 64 63]               
+15   pieza    desconocido        false      1158  [46 40 28 27]            forma no reconocida: el polígono no cubre bien la mancha (74 %)
+16   pieza    rombo              false      1240  [33 54 33 54]            paralelogramo sin las medidas del tangram
+
+Piezas válidas: 6 / 7 | casillas: 7 / 7
+Escala del tablero proyectado k = 1.035 | desplazamiento (0, 180) mm
+
+#   pieza              A_casilla A_destino   A_pieza    err_v     giro   tomar (X, Y)           soltar (X, Y)         
+1   triangulo_grande        3816      4089      4098      4.8     92.2   (  325.2,  -148.3)       (  213.0,    45.2)  
+2   triangulo_grande        3429      3674      4015      2.6    177.9   (  297.1,    -5.3)       (  168.8,    89.6)  
+3   triangulo_mediano       2227      2386      2014      3.5   -140.8   (  332.4,   108.8)       (  247.3,   126.7)  
+4   cuadrado                1864      1998      1974      2.6     44.0   (  263.0,  -203.0)       (  211.2,   114.9)  
+5   triangulo_chico          979      1049       971      1.5   -154.0   (  197.0,  -182.8)       (  175.4,   148.9)  
+6   triangulo_chico          788       844       968      2.2     -0.6   (  279.7,    90.2)       (  226.0,    98.1)  
+Imagen del plan: /Users/carlosl/Documents/Claude/Temporales/Tangram_Robot/exe/resultados_tangram/plan_foto_prueba.png
+
+Resultado: OK
+Reporte: /Users/carlosl/Documents/Claude/Temporales/Tangram_Robot/exe/resultados_tangram/reporte_20261201_112843.txt
