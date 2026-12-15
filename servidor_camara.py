@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-# Sirve fotos frescas de la cámara por HTTP en el puerto 8080 con exposición y balance fijos
+"""Servidor de fotos de la webcam C170 en la Raspberry (proyecto Tangram).
+
+MATLAB (o cualquier navegador conectado a RED_Tangram) pide una foto nueva por HTTP:
+    http://192.168.50.1:8080/foto.png   foto sin pérdida (la que usa MATLAB)
+    http://192.168.50.1:8080/foto.jpg   foto comprimida (para ver rápido)
+    http://192.168.50.1:8080/estado     JSON con resolución, controles y hora del último cuadro
+    http://192.168.50.1:8080/           página de prueba
+
+La cámara se mantiene abierta y un hilo lee cuadros continuamente: cada foto que se
+pide es un cuadro tomado DESPUÉS de la petición (no uno viejo del búfer).
+Exposición y balance de blancos manuales con v4l2-ctl, mismos valores que en MATLAB
+(abrirCamara.m): exposición -8 en Windows = 2^-8 s = 39 unidades de 100 us.
+
+Uso:
+    python3 servidor_camara.py                      # servidor en el puerto 8080
+    python3 servidor_camara.py --una-foto foto.png  # solo toma una foto y sale
+"""
 import argparse
 import glob
 import json
@@ -8,6 +24,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import cv2
 
 
@@ -25,6 +42,7 @@ def v4l2(dispositivo, *args):
 
 
 def fijar_controles(dispositivo, exposicion, balance):
+    """Apaga los automáticos y fija los valores (los nombres cambian según el kernel)."""
     ctrls = v4l2(dispositivo, "--list-ctrls")
     if "exposure_time_absolute" in ctrls:
         cmds = ["auto_exposure=1", f"exposure_time_absolute={exposicion}",
@@ -52,7 +70,7 @@ class Camara:
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, ancho)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, alto)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.cap.read()
+        self.cap.read()                      # arranca la captura antes de fijar controles
         self.controles = fijar_controles(dispositivo, exposicion, balance)
         print("Controles de la cámara:\n" + self.controles, flush=True)
         self.cuadro = None
@@ -68,7 +86,7 @@ class Camara:
             if not ok:
                 fallas += 1
                 time.sleep(0.05)
-                if fallas > 100:
+                if fallas > 100:   # ~5 s sin cuadros: salir y que systemd reinicie
                     print("La cámara dejó de responder.", flush=True)
                     self.activo = False
                     sys.exit(1)
@@ -79,8 +97,8 @@ class Camara:
                 self.t_cuadro = time.time()
                 self.cond.notify_all()
 
-    # Espera un cuadro nuevo después de pedirlo para no devolver una foto vieja
     def foto(self, timeout=3.0):
+        """Primer cuadro capturado después de la petición (+50 ms de margen)."""
         t_pedido = time.time() + 0.05
         with self.cond:
             ok = self.cond.wait_for(lambda: self.t_cuadro > t_pedido, timeout)
@@ -103,10 +121,10 @@ def crear_handler(cam):
             ruta = self.path.split("?")[0]
             try:
                 if ruta in ("/foto.png", "/foto.jpg"):
-                    img, _ = cam.foto()
+                    img, t = cam.foto()
                     ext = ".png" if ruta.endswith("png") else ".jpg"
                     params = [cv2.IMWRITE_JPEG_QUALITY, 95] if ext == ".jpg" else []
-                    _, buf = cv2.imencode(ext, img, params)
+                    ok, buf = cv2.imencode(ext, img, params)
                     tipo = "image/png" if ext == ".png" else "image/jpeg"
                     self._enviar(200, tipo, buf.tobytes())
                 elif ruta == "/estado":
@@ -123,7 +141,7 @@ def crear_handler(cam):
                     self._enviar(200, "text/html; charset=utf-8", html.encode())
                 else:
                     self._enviar(404, "text/plain", b"no existe")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - se informa al cliente
                 self._enviar(500, "text/plain; charset=utf-8", str(e).encode())
 
         def log_message(self, fmt, *args):
@@ -135,18 +153,18 @@ def crear_handler(cam):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--puerto", type=int, default=8080)
-    ap.add_argument("--dispositivo", default="auto")
-    ap.add_argument("--ancho", type=int, default=640)
+    ap.add_argument("--dispositivo", default="auto", help="auto = busca la C170")
+    ap.add_argument("--ancho", type=int, default=640)   # debe coincidir con camaraPara2.mat
     ap.add_argument("--alto", type=int, default=480)
-    ap.add_argument("--exposicion", type=int, default=39)
-    ap.add_argument("--balance", type=int, default=6500)
-    ap.add_argument("--calentamiento", type=float, default=3.0)
-    ap.add_argument("--una-foto", metavar="ARCHIVO")
+    ap.add_argument("--exposicion", type=int, default=39, help="unidades de 100 us")
+    ap.add_argument("--balance", type=int, default=6500, help="K")
+    ap.add_argument("--calentamiento", type=float, default=3.0, help="s antes de servir")
+    ap.add_argument("--una-foto", metavar="ARCHIVO", help="toma una foto, la guarda y sale")
     a = ap.parse_args()
 
     disp = buscar_dispositivo(a.dispositivo)
     cam = Camara(disp, a.ancho, a.alto, a.exposicion, a.balance)
-    time.sleep(a.calentamiento)
+    time.sleep(a.calentamiento)   # la cámara tarda en aplicar exposición y balance
 
     if a.una_foto:
         img, _ = cam.foto()

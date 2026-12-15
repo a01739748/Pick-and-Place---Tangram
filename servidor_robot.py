@@ -1,102 +1,48 @@
 #!/usr/bin/env python3
-# Servidor y CLI del Lite 6: corre pick_place completo acá, frena con /stop y soporta modo simulado
+"""Servidor del robot UFactory Lite 6 en la Raspberry (proyecto Tangram).
+
+MATLAB (en la laptop, red RED_Tangram) hace la visión y manda comandos por HTTP; este
+servidor los ejecuta con el SDK de xArm (prueba_movimiento.PruebaLite6) por Ethernet.
+
+Todas las peticiones llevan el encabezado  X-Token: <token>  (ver --token).
+    GET  /estado        conexión, posición, si se mueve, código de error, tarea actual
+    POST /inicializar   conecta (si hace falta), limpia errores, habilita motores
+    POST /mover         {"x","y","z","roll","pitch","yaw","vel","esperar":true}
+    POST /pinza         {"accion": "abrir" | "cerrar" | "detener", "espera_s": 1.0}
+    POST /pick_place    secuencia completa de una pieza (ver pick_place abajo)
+    POST /stop          detiene el robot YA (cancela la tarea en curso)
+    POST /desconectar
+
+La secuencia de cada pieza se ejecuta COMPLETA aquí: si el Wi-Fi falla a la mitad, el
+robot no se queda detenido con la pieza en el aire. /stop siempre la interrumpe.
+Los límites de seguridad se revisan aquí también (aunque MATLAB ya los revise).
+
+Uso:
+    python3 servidor_robot.py --ip-robot 192.168.1.185
+    python3 servidor_robot.py --simulado          # sin robot, para probar la red y MATLAB
+"""
 import argparse
 import json
 import math
-import os
-import sys
 import threading
 import time
 import traceback
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-DEFAULT_IP_ROBOT = os.environ.get("TANGRAM_IP_ROBOT", "192.168.1.185")
-DEFAULT_TOKEN = os.environ.get("TANGRAM_TOKEN", "tangram2026")
 
 
 class Cancelado(Exception):
     pass
 
 
-class Lite6Driver:
-    def __init__(self, ip_robot=DEFAULT_IP_ROBOT):
-        from xarm.wrapper import XArmAPI
-        self.arm = XArmAPI(ip_robot, is_radian=False)
-        self.home = [198.0, 2.5, 116.6, 180.0, -10.0, 0.0]
-
-    def inicializar(self):
-        self.arm.clean_error()
-        self.arm.clean_warn()
-        self.arm.motion_enable(enable=True)
-        self.arm.set_mode(0)
-        self.arm.set_state(0)
-        time.sleep(0.5)
-        return True
-
-    def stop(self):
-        self.arm.set_state(4)
-        return True
-
-    def mover_a(self, x, y, z, roll=180.0, pitch=0.0, yaw=0.0, velocidad=80):
-        x, y, z = float(x), float(y), float(z)
-        if math.hypot(x, y) > 430.0:
-            raise ValueError(f"Coordenada fuera de alcance seguro: X={x}, Y={y}")
-        self.arm.set_state(0)
-        return self.arm.set_position(
-            x=x, y=y, z=z, roll=float(roll), pitch=float(pitch), yaw=float(yaw),
-            speed=float(velocidad), mvacc=800, wait=False
-        )
-
-    def mover_tool(self, dx=0.0, dy=0.0, dz=0.0, velocidad=20):
-        self.arm.set_state(0)
-        return self.arm.set_tool_position(
-            x=float(dx), y=float(dy), z=float(dz),
-            speed=float(velocidad), mvacc=800, wait=False
-        )
-
-    def esta_moviendo(self):
-        return bool(self.arm.get_is_moving())
-
-    def codigo_error(self):
-        return int(self.arm.error_code)
-
-    def posicion(self):
-        code, pos = self.arm.get_position()
-        if code != 0:
-            raise RuntimeError(f"get_position falló con código {code}")
-        return [float(v) for v in pos]
-
-    # La pinza no avisa al terminar, así que esperamos un ratito
-    def abrir_pinza(self, espera_s=1.0):
-        code = self.arm.open_lite6_gripper()
-        time.sleep(float(espera_s))
-        return code
-
-    def cerrar_pinza(self, espera_s=1.0):
-        code = self.arm.close_lite6_gripper()
-        time.sleep(float(espera_s))
-        return code
-
-    def detener_pinza(self):
-        return self.arm.stop_lite6_gripper()
-
-    def desconectar(self):
-        try:
-            self.arm.set_state(4)
-            self.arm.disconnect()
-        except Exception:
-            pass
-
-
-# Simula el robot para probar flujos sin necesitar el brazo conectado
 class RobotSimulado:
-    def __init__(self):
+    """Mismos métodos que PruebaLite6, sin robot: se mueve en línea recta a 'vel' mm/s."""
+
+    def __init__(self, ip_robot="simulado"):
         self.pos = [150.0, 0.0, 200.0, 180.0, 0.0, 0.0]
-        self.origen = list(self.pos)
         self.destino = list(self.pos)
         self.t0 = time.time()
         self.dur = 0.0
+        self.origen = list(self.pos)
 
     def _actualizar(self):
         if self.dur <= 0:
@@ -114,7 +60,7 @@ class RobotSimulado:
         self.origen = list(self.pos)
         self.destino = [float(x), float(y), float(z), float(roll), float(pitch), float(yaw)]
         dist = math.dist(self.origen[:3], self.destino[:3])
-        self.dur = max(0.05, dist / max(float(velocidad), 1.0) / 10.0)
+        self.dur = max(0.05, dist / max(float(velocidad), 1.0) / 10.0)  # 10x más rápido
         self.t0 = time.time()
         return 0
 
@@ -154,15 +100,20 @@ class Controlador:
     def __init__(self, args):
         self.args = args
         self.robot = None
-        self.candado = threading.Lock()
+        self.candado = threading.Lock()      # una tarea de movimiento a la vez
         self.cancelar = threading.Event()
         self.tarea = "libre"
         self.ultimo_error = ""
 
+    # --- conexión ---
     def conectar(self):
         if self.robot is not None:
             return
-        self.robot = RobotSimulado() if self.args.simulado else Lite6Driver(self.args.ip_robot)
+        if self.args.simulado:
+            self.robot = RobotSimulado()
+        else:
+            from prueba_movimiento import PruebaLite6   # SDK de xArm
+            self.robot = PruebaLite6(self.args.ip_robot)
         print(f"Robot conectado ({'simulado' if self.args.simulado else self.args.ip_robot})", flush=True)
 
     def inicializar(self):
@@ -170,14 +121,16 @@ class Controlador:
         self.cancelar.clear()
         self.robot.inicializar()
 
+    # --- seguridad ---
     def revisar_limites(self, x, y, z):
         a = self.args
         if not (a.x_min <= x <= a.x_max and a.y_min <= y <= a.y_max and a.z_min <= z <= a.z_max):
-            raise ValueError(f"({x:.1f}, {y:.1f}, {z:.1f}) fuera de límites "
+            raise ValueError(f"({x:.1f}, {y:.1f}, {z:.1f}) fuera de los límites "
                              f"X[{a.x_min},{a.x_max}] Y[{a.y_min},{a.y_max}] Z[{a.z_min},{a.z_max}]")
         if math.hypot(x, y) > a.radio_max:
             raise ValueError(f"({x:.1f}, {y:.1f}) fuera del alcance seguro ({a.radio_max} mm)")
 
+    # --- movimiento ---
     def mover(self, x, y, z, roll, pitch, yaw, vel, esperar=True, revisar=True):
         if self.cancelar.is_set():
             raise Cancelado("tarea cancelada con /stop")
@@ -216,8 +169,9 @@ class Controlador:
         else:
             raise ValueError(f"acción de pinza desconocida: {accion}")
 
-    # Hace toda la secuencia acá para que no se quede a medias si se corta el Wi-Fi
     def pick_place(self, d):
+        """arriba del agarre -> BAJAR -> cerrar -> SUBIR -> arriba del destino (ya girada)
+        -> BAJAR -> abrir -> SUBIR. Las bajadas y subidas solo cambian Z."""
         ax, ay = d["agarre"]
         sx, sy = d["soltar"]
         zs, za, zp = d["z_segura"], d["z_agarre"], d["z_soltar"]
@@ -225,7 +179,7 @@ class Controlador:
         vt, vv = d.get("vel_traslado", 80), d.get("vel_vertical", 20)
         ep = d.get("espera_pinza", 1.0)
         for x, y, z in ((ax, ay, zs), (ax, ay, za), (sx, sy, zs), (sx, sy, zp)):
-            self.revisar_limites(x, y, z)
+            self.revisar_limites(x, y, z)          # todo se revisa ANTES de mover
         pasos = [
             ("arriba del agarre", lambda: self.mover(ax, ay, zs, *oa, vt)),
             ("bajar a tomar", lambda: self.mover(ax, ay, za, *oa, vv)),
@@ -250,7 +204,7 @@ class Controlador:
             try:
                 e.update(posicion=self.robot.posicion(), moviendo=bool(self.robot.esta_moviendo()),
                          codigo_error=int(self.robot.codigo_error()))
-            except Exception as ex:
+            except Exception as ex:  # noqa: BLE001
                 e["error_lectura"] = str(ex)
         return e
 
@@ -260,9 +214,7 @@ class Controlador:
             self.robot.stop()
 
 
-def ejecutar_servidor(args):
-    ctl = Controlador(args)
-
+def crear_handler(ctl, token):
     class Handler(BaseHTTPRequestHandler):
         def _responder(self, codigo, datos):
             cuerpo = json.dumps(datos).encode()
@@ -273,7 +225,7 @@ def ejecutar_servidor(args):
             self.wfile.write(cuerpo)
 
         def _autorizado(self):
-            if args.token and self.headers.get("X-Token") != args.token:
+            if token and self.headers.get("X-Token") != token:
                 self._responder(401, {"ok": False, "error": "token incorrecto"})
                 return False
             return True
@@ -297,8 +249,7 @@ def ejecutar_servidor(args):
                 self._responder(200, {"ok": False, "error": "JSON inválido"})
                 return
 
-            # /stop pasa sin candado para frenar de inmediato
-            if ruta == "/stop":
+            if ruta == "/stop":                       # sin candado: siempre responde
                 ctl.stop()
                 self._responder(200, {"ok": True, "mensaje": "robot detenido"})
                 return
@@ -335,16 +286,18 @@ def ejecutar_servidor(args):
                     return
                 ctl.ultimo_error = ""
                 self._responder(200, {"ok": True, **r})
-            except (ValueError, KeyError, Cancelado) as e:
+            except (ValueError, KeyError) as e:
                 ctl.ultimo_error = str(e)
                 self._responder(200, {"ok": False, "error": str(e)})
-            except Exception as e:
+            except Cancelado as e:
+                ctl.ultimo_error = str(e)
+                self._responder(200, {"ok": False, "error": str(e)})
+            except Exception as e:  # noqa: BLE001
                 ctl.ultimo_error = str(e)
                 traceback.print_exc()
                 try:
-                    if ctl.robot is not None:
-                        ctl.robot.stop()
-                except Exception:
+                    ctl.robot.stop()
+                except Exception:  # noqa: BLE001
                     pass
                 self._responder(200, {"ok": False, "error": str(e)})
             finally:
@@ -354,102 +307,31 @@ def ejecutar_servidor(args):
         def log_message(self, fmt, *args):
             print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
-    srv = ThreadingHTTPServer(("0.0.0.0", args.puerto), Handler)
-    print(f"Servidor del robot en el puerto {args.puerto} "
-          f"({'SIMULADO' if args.simulado else 'robot ' + args.ip_robot})", flush=True)
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--puerto", type=int, default=8081)
+    ap.add_argument("--ip-robot", default="192.168.1.185")
+    ap.add_argument("--token", default="tangram2026")
+    ap.add_argument("--simulado", action="store_true", help="sin robot (pruebas)")
+    ap.add_argument("--timeout", type=float, default=30.0, help="s por movimiento")
+    ap.add_argument("--tol-llegada", type=float, default=1.5, help="mm")
+    ap.add_argument("--x-min", type=float, default=100);  ap.add_argument("--x-max", type=float, default=400)
+    ap.add_argument("--y-min", type=float, default=-300); ap.add_argument("--y-max", type=float, default=300)
+    ap.add_argument("--z-min", type=float, default=60);   ap.add_argument("--z-max", type=float, default=300)
+    ap.add_argument("--radio-max", type=float, default=430)
+    a = ap.parse_args()
+
+    ctl = Controlador(a)
+    srv = ThreadingHTTPServer(("0.0.0.0", a.puerto), crear_handler(ctl, a.token))
+    print(f"Servidor del robot en el puerto {a.puerto} "
+          f"({'SIMULADO' if a.simulado else 'robot ' + a.ip_robot})", flush=True)
     try:
         srv.serve_forever()
     finally:
         ctl.stop()
-
-
-def leer_token(ruta_token="/opt/tangram/token"):
-    try:
-        return open(ruta_token).read().strip()
-    except OSError:
-        return DEFAULT_TOKEN
-
-
-def ejecutar_cli(args):
-    v = args.valores
-    c = args.cmd
-    tok = args.token or leer_token()
-    if c == "crudo":
-        metodo, ruta = v[0].upper(), v[1]
-        datos = None if metodo == "GET" else json.loads(sys.stdin.read() or "{}")
-    elif c == "estado":
-        metodo, ruta, datos = "GET", "/estado", None
-    elif c in ("inicializar", "stop", "desconectar"):
-        metodo, ruta, datos = "POST", "/" + c, {}
-    elif c == "mover":
-        x, y, z = map(float, v[:3])
-        roll, pitch, yaw = (list(map(float, v[3:6])) + [180, 0, 0][len(v[3:6]):])
-        metodo, ruta = "POST", "/mover"
-        datos = {"x": x, "y": y, "z": z, "roll": roll, "pitch": pitch, "yaw": yaw,
-                 "vel": args.vel, "esperar": True}
-    elif c == "pinza":
-        metodo, ruta = "POST", "/pinza"
-        datos = {"accion": v[0], "espera_s": 1.0}
-    elif c == "pick":
-        ax, ay, sx, sy = map(float, v[:4])
-        metodo, ruta = "POST", "/pick_place"
-        datos = {"agarre": [ax, ay], "soltar": [sx, sy], "z_segura": args.z_segura,
-                 "z_agarre": args.z_agarre, "z_soltar": args.z_soltar,
-                 "orient_agarre": [180, 0, 0], "orient_soltar": [180, 0, args.yaw_soltar],
-                 "vel_traslado": args.vel, "vel_vertical": 20, "espera_pinza": 1.0}
-    else:
-        raise SystemExit(f"Comando desconocido: {c}")
-
-    try:
-        req = urllib.request.Request(
-            args.url + ruta, method=metodo,
-            data=None if datos is None else json.dumps(datos).encode(),
-            headers={"X-Token": tok, "Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(req, timeout=180) as r:
-            res = json.loads(r.read())
-    except Exception as e:
-        res = {"ok": False, "error": f"servidor del robot no responde: {e}"}
-    print(json.dumps(res, ensure_ascii=False))
-    sys.exit(0 if res.get("ok") else 1)
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="modo")
-
-    srv_p = sub.add_parser("servir")
-    srv_p.add_argument("--puerto", type=int, default=8081)
-    srv_p.add_argument("--ip-robot", default=DEFAULT_IP_ROBOT)
-    srv_p.add_argument("--token", default=DEFAULT_TOKEN)
-    srv_p.add_argument("--simulado", action="store_true")
-    srv_p.add_argument("--timeout", type=float, default=30.0)
-    srv_p.add_argument("--tol-llegada", type=float, default=1.5)
-    srv_p.add_argument("--x-min", type=float, default=100);  srv_p.add_argument("--x-max", type=float, default=400)
-    srv_p.add_argument("--y-min", type=float, default=-300); srv_p.add_argument("--y-max", type=float, default=300)
-    srv_p.add_argument("--z-min", type=float, default=60);   srv_p.add_argument("--z-max", type=float, default=300)
-    srv_p.add_argument("--radio-max", type=float, default=430)
-
-    cli_p = sub.add_parser("cli")
-    cli_p.add_argument("cmd")
-    cli_p.add_argument("valores", nargs="*")
-    cli_p.add_argument("--url", default="http://127.0.0.1:8081")
-    cli_p.add_argument("--token", default="")
-    cli_p.add_argument("--vel", type=float, default=50)
-    cli_p.add_argument("--yaw-soltar", type=float, default=0)
-    cli_p.add_argument("--z-segura", type=float, default=200)
-    cli_p.add_argument("--z-agarre", type=float, default=86)
-    cli_p.add_argument("--z-soltar", type=float, default=90)
-
-    args, extras = ap.parse_known_args()
-    # Si se llama directo con un comando tipo "estado" o "mover", asumimos CLI
-    if args.modo is None:
-        cli_args = cli_p.parse_args(extras or sys.argv[1:])
-        ejecutar_cli(cli_args)
-    elif args.modo == "servir":
-        ejecutar_servidor(args)
-    elif args.modo == "cli":
-        ejecutar_cli(args)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 User=__USUARIO__
 WorkingDirectory=/opt/tangram
-ExecStart=__PYTHON__ /opt/tangram/servidor_robot.py servir --puerto 8081 --ip-robot __IP_ROBOT__ --token __TOKEN__
+ExecStart=__PYTHON__ /opt/tangram/servidor_robot.py --puerto 8081 --ip-robot __IP_ROBOT__ --token __TOKEN__
 Restart=always
 RestartSec=3
 
