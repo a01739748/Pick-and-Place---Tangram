@@ -1,5 +1,13 @@
 function [cola, info] = emparejarConTablero(piezas, casillas, cfg, colocadas)
-% Arma la cola de colocacion asignando piezas sueltas a casillas libres del tablero
+% Asigna cada pieza suelta a una casilla libre del tablero y arma la COLA de colocación.
+% - piezas    : piezas sueltas fuera del tablero (con círculo blanco)
+% - casillas  : espacios libres dentro del tablero (sin círculo blanco)
+% - colocadas : (opcional) casillas que ya tienen una pieza puesta (con círculo blanco)
+%
+% Las casillas en "colocadas" ya están ocupadas y NO entran en la cola; solo se usan
+% junto con "casillas" para mantener fijo el centroide y área total del tablero.
+% Para "triangulo_grande", respeta el subtipo ('azul' vs 'rojo') calculado por la
+% máscara en escala de grises.
 if nargin < 4 || isempty(colocadas)
     colocadas = [];
 end
@@ -21,7 +29,7 @@ else
     tablero = [casillas(:)', colocadas(:)'];
 end
 
-% Calculamos areas y escala tomando en cuenta todo el tablero
+%% Áreas y escala usando el tablero completo (libres + colocadas)
 areaTabTotal = sum([tablero.area]);
 claves = intersect({piezas.clave}, {casillas.clave});
 aP = 0; aC = 0;
@@ -37,6 +45,7 @@ if cfg.ESCALAR_TABLERO && aC > 0
     end
 end
 
+% Centro del tablero completo (centroide ponderado por área)
 cxy = [[tablero.cx]', [tablero.cy]'];
 centro = sum(cxy .* [tablero.area]', 1) / areaTabTotal;
 desplazamiento = cfg.DESPLAZAMIENTO_MM;
@@ -51,18 +60,18 @@ info.desplazamiento = desplazamiento;
 info.areaTablero = areaTabTotal;
 info.areaTableroProyectado = k^2 * areaTabTotal;
 info.casillasProyectadas = arrayfun(@(c) proyectar(c.V), tablero, 'UniformOutput', false);
-fprintf('Area del tablero: %.0f mm^2 (%d libres, %d colocadas) | piezas sueltas compatibles: %.0f mm^2\n', ...
+fprintf('Área del tablero: %.0f mm^2 (%d libres, %d colocadas) | piezas sueltas compatibles: %.0f mm^2\n', ...
     areaTabTotal, numel(casillas), numel(colocadas), aP);
 fprintf('Escala del tablero proyectado: k = %.3f (%s)\n', k, ...
-    ternario(k == 1, 'sin escalar', 'las piezas no son del tamano del tablero impreso'));
+    ternario(k == 1, 'sin escalar', 'las piezas no son del tamaño del tablero impreso'));
 if all(desplazamiento == 0)
     fprintf('Se arma directamente sobre el tablero impreso.\n');
 else
     fprintf('Desplazamiento del tablero proyectado: (%.0f, %.0f) mm\n', desplazamiento);
 end
 
-% Emparejamos por clave (y cuidamos el subtipo en triangulo_grande)
-pares = zeros(0, 2);
+%% Emparejamiento por clave (y subtipo azul/rojo en triangulo_grande)
+pares = zeros(0, 2); % [índice pieza, índice casilla libre]
 sinPieza = []; sinCasilla = [];
 for c = union({piezas.clave}, {casillas.clave})
     ip = find(strcmp({piezas.clave}, c{1}));
@@ -89,6 +98,7 @@ for c = union({piezas.clave}, {casillas.clave})
                 cs = casillas(sel(j));
                 dest = proyectar([cs.cx, cs.cy]);
                 costo = costo + norm([pz.cx, pz.cy] - dest);
+                % Penalización fuerte si se cruzan triangulo_grande azul y rojo
                 if strcmp(c{1}, 'triangulo_grande') && ...
                         isfield(pz, 'subtipo') && isfield(cs, 'subtipo') && ...
                         ~isempty(pz.subtipo) && ~isempty(cs.subtipo) && ...
@@ -106,10 +116,9 @@ for c = union({piezas.clave}, {casillas.clave})
     sinPieza = [sinPieza, setdiff(ic, asign(:, 2))']; %#ok<AGROW>
 end
 info.piezasSinCasilla = sinCasilla;
-info.casillasSinPieza = sinCasilla;
 info.casillasSinPieza = sinPieza;
 
-% Generamos el plan por par y ordenamos de la casilla mas grande a la mas chica
+%% Plan de cada par y cola ordenada por área de la casilla (de mayor a menor)
 for j = 1:size(pares, 1)
     p = piezas(pares(j, 1));
     c = casillas(pares(j, 2));
@@ -129,6 +138,7 @@ for j = 1:numel(cola)
     cola(j).orden = j;
 end
 
+%% Tabla de áreas
 etiquetas = strings(numel(cola), 1);
 for j = 1:numel(cola)
     if ~isempty(cola(j).subtipo)
